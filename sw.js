@@ -1,5 +1,5 @@
 // Ouvre l'application sans réseau et affiche les rappels.
-const CACHE = 'frigo-1', FICHIERS = ['./', 'index.html', 'style.css', 'app.js', 'donnees.js', 'regles.js', 'dictee.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'frigo-2', FICHIERS = ['./', 'index.html', 'style.css', 'app.js', 'donnees.js', 'regles.js', 'dictee.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FICHIERS)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('frigo-') && x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
