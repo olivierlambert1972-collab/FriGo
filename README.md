@@ -5,6 +5,7 @@ Planning familial partagé : tâches, planning, soupers. Web app sans étape de 
 - `regles.js` : récurrences, répartition équitable, conflits, rappels (fonctions pures). Copié dans `supabase/functions/rappels/`.
 - `dictee.js` : transforme une phrase en brouillon. `donnees.js` : copie locale et synchronisation. `app.js` : écrans.
 - `config.js` vide : mode essai, sur l'appareil seulement.
+- Adresse : https://olivierlambert1972-collab.github.io/FriGo/
 - Ce dépôt est public : aucun prénom, horaire ni adresse de la famille ne doit y figurer.
 
 Tests : `npm test`, et `test/regles.sql` pour les droits d'accès, sur un Postgres vide.
