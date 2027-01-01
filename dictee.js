@@ -110,3 +110,137 @@ export function comprendre(phrase, { membres, moi, aujourdhui }) {
   if (!r.titre) r.manque.unshift('l’intitulé');
   return r;
 }
+
+/* ---------- Une ou plusieurs tâches dans une phrase : quoi, qui, quels jours ---------- */
+// « Ajoute une tâche : faire la vaisselle, à Ben les mercredis, à Ben et à Anna les samedis »
+// La phrase est lue de gauche à droite : morceaux de texte, personnes, jours. Un nom et des jours voisins forment un groupe.
+const DEBUT = new RegExp(`^(?:[\\s,.;:!?-]+|(?:bonjour|salut|ok|alors|voila|bon|euh|heu|donc|puis|ensuite|aussi|et|dis|claude|oui|stp|s'il te plait|par exemple|comme|${[
+  '(?:est-ce que )?(?:tu (?:peux|pourrais|sais|dois)|peux-tu|pourrais-tu|on (?:peut|doit|devrait)|il (?:faut|faudrait|faudra)|je (?:voudrais|veux|dois|vais)|j\'aimerais|n\'oublie pas)(?: (?:que tu|que))?',
+  '(?:m\'|me |nous )?(?:r?ajoute[rsz]?|cree[rsz]?|note[rsz]?|encode[rsz]?|mets|mettre|prevois|prevoir|planifie[rsz]?|programme[rsz]?)(?:-(?:moi|nous|la|le))?',
+  '(?:une |la |des |les |cette |ma )?(?:(?:nouvelle|petite|autre)s? )?(?:tache|corvee)s?(?: (?:ponctuelle|unique|recurrente|supplementaire|en plus))?(?: a faire)?',
+  '(?:qui |ce )?(?:serait|sera|est)|c\'est|c\'etait', 'qu(?:e |\')', '(?:doit|doivent|devra|devrait|va|vont)(?: aussi)?', 's\'occuper? de', 'de |d\''].join('|')})(?![a-z]))`);
+const FIN = /(?:[\s,.;:!?-]+|\s(?:et|ou|puis|le|la|les|de|du|a|pour|par exemple|s'il te plait|stp|merci|aussi|c'est|doit|doivent|va|tu peux|ce sera|on met))$/;
+const VERBE = /^(?!(?:hier|diner|souper|gouter|papier|premier|dernier|panier|escalier|quartier|evier|sentier|atelier|courrier|soir|loisir|noir|cuir|plaisir|decembre|septembre|octobre|novembre|chambre|arbre|autre|notre|votre|leur|centre|verre|terre|livre)\b)[a-z']*(?:er|ir|dre|tre|vre|ire|uire|oire|aire)\b/;
+const OBJET = 'chercher|rechercher|conduire|reconduire|deposer|amener|emmener|ramener|accompagner|aider|reveiller|appeler|prevenir'; // « aller chercher Ben » : Ben n'est pas celui qui fait
+const ATTRIBUE = /(?:^|[\s,])(?:(?:et|ou) )?(?:(?:tu|on) (?:peux|pourrais|peut|pourrait) |il faut |je (?:voudrais|veux) |a )?(?:(?:l'|la |le |les )(?:attribu|confi|donn|assign|mett|met)[a-z]*|(?:attribu|confi|assign)[a-z]*(?:-(?:la|le|les))?|(?:donn|met)[a-z]*-(?:la|le|les))(?: (?:aussi|plus tard|ensuite|moi-meme))?(?![a-z])/;
+
+export function comprendreTaches(phrase, { membres, moi, aujourdhui }) {
+  let brut = phrase.normalize('NFC').replace(/[«»"]/g, ' ').replace(/’/g, "'").replace(/\s+/g, ' ').trim();
+  // Un prénom entier dicté pour un diminutif : même début, avec une majuscule.
+  brut = brut.replace(/\p{Lu}[\p{L}]+/gu, w => { const s = plat(w); return membres.find(m => plat(m.nom) === s)?.nom || membres.find(m => m.nom.length > 2 && s.startsWith(plat(m.nom)) && !/^oliv(e|es|ier d)$/.test(s))?.nom || w; });
+  brut = brut.replace(/\b(?:fait|font) (?=(?:la|le|les|l'|du|des|de) ?)/g, 'doit faire ');
+  const t0 = plat(brut); if (t0.length !== brut.length) return null;
+  const explicite = /\b(tache|corvee)s?\b/.test(t0);
+  if (!explicite && /\b(rendez[- ]vous|rdv|souper|repas|menu|on mange|travaill\w*|teletravail|vacances|absente?)\b/.test(t0)) return null;
+
+  const noms = membres.map(m => plat(m.nom)).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|') || '$^';
+  const jour = `(?:${JO})s?`, suite = `${jour}(?:(?:\\s*,\\s*|,? et )(?:tous )?(?:les |le )?${jour})*`, liste = s => [...s.matchAll(new RegExp(JO, 'g'))].map(x => JOURS.indexOf(x[0]) + 1); // dans l'ordre de la phrase
+  const prochain = n => { let d = aujourdhui; while (jourSemaine(d) !== n) d = plus(d, 1); return d; };
+  const grands = membres.filter(m => m.planificateur).map(m => m.id), petits = membres.filter(m => !m.planificateur).map(m => m.id);
+  const SORTES = [ // l'ordre compte : du plus précis au plus vague
+    [new RegExp(`\\b(?:une fois sur deux|un ${jour} sur deux)\\b`), m => ({ n: 14, jours: liste(m[0]) })],
+    [/\b(?:une seule fois|juste une fois|(?:tache )?ponctuelle(?:ment)?|exceptionnellement)\b/, () => ({ fois: true })],
+    [/\b(?:tous les jours|chaque jour|quotidiennement)\b/, () => ({ n: 1 })],
+    [new RegExp(`\\btous les (${N}) jours\\b`), m => ({ n: nb(m[1]) })],
+    [new RegExp(`\\b(?:toutes les (?:(${N}) )?semaines|chaque semaine|une fois (?:par|la) semaine)\\b`), m => ({ n: 7 * (m[1] ? nb(m[1]) : 1) })],
+    [new RegExp(`\\b(?:en semaine|(?:du |de )lundi (?:au|a) vendredi)\\b`), () => ({ jours: [1, 2, 3, 4, 5] })],
+    [/\b(?:tous les |les |chaque |le )week-?\s?ends?\b/, () => ({ jours: [6, 7] })],
+    [/\bce week-?\s?end\b/, () => ({ dates: [prochain(6)] })],
+    [new RegExp(`\\b(?:tous les|chaque|les) ${suite}(?! \\d)`), m => ({ jours: liste(m[0]) })],
+    [new RegExp(`\\ble ${suite}(?! (?:\\d|prochain|de la semaine|1er|premier))\\b`), m => ({ jours: liste(m[0]) })],
+    [new RegExp(`\\b(?:a|vers|pour) (?:${HEURE})(?![a-z])`), m => ({ heure: lireHeure(m) })],
+    [new RegExp(`\\b(?:(?:et|ou|a|pour|par|avec|c'est|chez|que) )*(?<!\\b(?:${OBJET}) )(?:${noms})\\b`), m => ({ qui: [membres[membres.findIndex(x => m[0].endsWith(plat(x.nom)))].id] })],
+    [/(?:\b(?:(?:et|a|pour|par|avec|c'est) )+(?:moi|nous-memes)\b|\bje (?:dois|vais|m'occupe)\b(?= ))/, () => ({ qui: [moi] })],
+    [/\b(?:(?:et|a|pour|par|avec|c'est) )*(?:les |mes |nos )(?:enfants|garcons|gars|gamins)\b/, () => ({ qui: petits })],
+    [/\b(?:(?:et|a|pour|par|avec|c'est) )*les parents\b/, () => ({ qui: grands })],
+    [/\b(?:(?:et|a|pour|par|avec) )*(?:tout le monde|toute la famille)\b/, () => ({ tous: true })],
+    [/\bchacun(?: (?:la sienne|le sien|son tour))?\b/, m => (/tour/.test(m[0]) ? { tous: true } : { chacun: true })],
+  ];
+  const masque = ([...brut]), lu = []; // ce qui est reconnu est remplacé par une barre, pour ne garder que l'intitulé
+  const efface = (i, n) => { for (let k = i; k < i + n; k++) masque[k] = k === i ? '|' : '\u0001'; };
+  const courant = () => plat(masque.join(''));
+  let a; while ((a = courant().match(ATTRIBUE))) efface(a.index, a[0].length);
+  // D'abord l'entête (« ajoute-moi une tâche… »), pour que « moi » n'y soit pas pris pour une personne.
+  const sansDebut = (i, fin) => { for (let m; i < fin && (m = courant().slice(i, fin).match(DEBUT)) && m[0].length; ) i += m[0].length; return i; };
+  const d0 = sansDebut(0, masque.length); if (d0 && !/^je (dois|vais)/.test(t0)) { const garde = t0.slice(0, d0).match(/ponctuelle|unique/); for (let k = 0; k < d0; k++) masque[k] = '\u0001'; if (garde) lu.push({ i: 0, fois: true }); }
+  for (const [re, f] of SORTES) { let m; while ((m = courant().match(re))) { lu.push({ i: m.index, lie: /^et /.test(m[0]), ...f(m) }); efface(m.index, m[0].length); } }
+  for (;;) { // les dates, avec le lecteur existant
+    const l = lecteur(courant().replace(/\u0001/g, '|')), avant = l.reste(), d = lireDate(l, aujourdhui); if (!d) break;
+    const c = courant(), apres = l.reste(); let p = 0; while (p < apres.length && apres[p] === avant[p]) p++;
+    // retrouver dans la phrase le morceau lu : même recherche, mot par mot
+    const mot = new RegExp(`\\b(?:pour |a partir du |ce |le |du )?(?:(?:${JO}) )?(?:(?:\\d{1,2}|1er|premier) (?:${MO.join('|')})(?: \\d{4})?|apres[- ]demain|demain|aujourd'hui|ce soir|ce midi|cet apres[- ]midi|ce matin|dans (?:${N}) (?:jours?|semaines?)|(?:${JO})(?: prochain| de la semaine prochaine)?)\\b`), m = c.match(mot);
+    if (!m) break; lu.push({ i: m.index, dates: [lireDate(lecteur(m[0]), aujourdhui) || d] }); efface(m.index, m[0].length);
+  }
+
+  // Les morceaux de texte qui restent
+  const suiteLue = [...lu]; let i = 0; const c = courant();
+  while (i < c.length) {
+    if (c[i] === '|' || c[i] === '\u0001') { i++; continue; }
+    let j = i; while (j < c.length && c[j] !== '|' && c[j] !== '\u0001') j++;
+    const lien = /(?:^|\s)(chez|dans|avec|pour|sur|au|aux|à|du|de) /.test(brut.slice(i, j).match(/^\s*\S+ /)?.[0] || '');
+    let k = lien && suiteLue.some(x => x.titre) ? i : sansDebut(i, j), texte = brut.slice(k, j).trim(), m; while ((m = plat(texte).match(FIN))) texte = texte.slice(0, m.index);
+    // « faire la vaisselle et passer l'aspirateur » : deux tâches
+    for (const bout of texte.split(/(?:\s*,\s*(?:et |puis )?|\s+(?:et|puis) )(?=(?:de |d')?[\p{L}']+)/u).reduce((r, x) => { const p = plat(x).replace(/^(?:de |d')/, ''); if (r.length && !VERBE.test(p)) r[r.length - 1] += (texte.includes(', ' + x) ? ', ' : ' et ') + x; else r.push(x.replace(/^(?:de |d')/i, '')); return r; }, [])) if (bout.length > 2) suiteLue.push({ i: k + Math.max(0, brut.slice(k, j).indexOf(bout)), titre: bout, lien });
+    i = j;
+  }
+  suiteLue.sort((x, y) => x.i - y.i);
+
+  // Une tâche commence à chaque nouvel intitulé (verbe à l'infinitif) ; le reste complète le précédent.
+  const taches = []; let avant = [];
+  const genreDe = x => x.qui ? 'qui' : x.jours || x.dates ? 'quand' : 'autre', premier = genreDe(suiteLue.find(x => x.qui || x.jours || x.dates) || {});
+  const enTete = suiteLue.findIndex(x => x.titre) > suiteLue.findIndex(x => x.qui || x.jours || x.dates) && suiteLue.some(x => x.qui || x.jours || x.dates) && suiteLue.findIndex(x => x.qui || x.jours || x.dates) >= 0;
+  for (const x of suiteLue) {
+    if (x.titre) {
+      if (!taches.length || VERBE.test(plat(x.titre))) { taches.push({ titre: x.titre, lu: avant }); avant = []; }
+      else if (x.lien) taches.at(-1).titre += ' ' + x.titre;
+    } else if (!taches.length || (enTete && genreDe(x) === premier && suiteLue.some(y => y.titre && y.i > x.i && VERBE.test(plat(y.titre))))) avant.push(x); else taches.at(-1).lu.push(x);
+  }
+  if (!taches.length || (!explicite && !VERBE.test(plat(taches[0].titre)))) return null;
+
+  return taches.flatMap(t => {
+    const fois = t.lu.some(x => x.fois), chacun = t.lu.some(x => x.chacun), heure = t.lu.find(x => x.heure)?.heure, titre = t.titre[0].toUpperCase() + t.titre.slice(1);
+    // Regrouper les voisins du même genre, puis marier personnes et jours dans l'ordre de la phrase.
+    const rangs = []; for (const x of t.lu) { const g = x.qui ? 'qui' : x.jours?.length || x.dates || x.n ? 'quand' : null; if (!g) continue; if (rangs.at(-1)?.g === g) rangs.at(-1).l.push(x); else rangs.push({ g, l: [x] }); }
+    // « chez Ben le mercredi et le samedi chez Anna » : le deuxième jour va avec la deuxième personne.
+    const mil = rangs.length === 3 && rangs[1].l.flatMap(x => x.jours ? x.jours.map(j => ({ jours: [j] })) : [x]);
+    if (mil?.length === 2 && rangs[1].g === 'quand' && !rangs[2].l[0].lie) rangs.splice(1, 1, { g: rangs[1].g, l: [mil[0]] }, { g: rangs[1].g, l: [mil[1]] });
+    const groupes = []; for (let k = 0; k < rangs.length; k += 2) { const p = [rangs[k], rangs[k + 1]].filter(Boolean); groupes.push({ qui: p.find(x => x.g === 'qui')?.l.flatMap(x => x.qui) || [], quand: p.find(x => x.g === 'quand')?.l || [] }); }
+    if (!groupes.length) groupes.push({ qui: [], quand: [] });
+    return groupes.flatMap(({ qui, quand }) => {
+      const membresT = [...new Set(qui)], base = { genre: 'tache', titre, membres: membresT, mode: chacun ? 'chacun' : membresT.length ? 'fixe' : 'tour', report: false, ...(heure ? { heure } : {}) };
+      const n = quand.find(x => x.n)?.n, jours = [...new Set(quand.flatMap(x => x.jours || []))].sort(), dates = quand.flatMap(x => x.dates || []);
+      const r = [];
+      if (jours.length) for (const j of jours) r.push({ ...base, rythme: fois ? { type: 'unique', date: prochain(j) } : { type: 'intervalle', n: n > 1 ? Math.max(7, n) : 7, debut: dates[0] && jourSemaine(dates[0]) === j ? dates[0] : prochain(j) } });
+      else if (n && !fois) r.push({ ...base, report: n >= 7, rythme: { type: 'intervalle', n, debut: dates[0] || aujourdhui } });
+      else if (dates.length) for (const d of dates) r.push({ ...base, report: true, rythme: { type: 'unique', date: d } });
+      else if (membresT.length || chacun) r.push({ ...base, report: true, rythme: { type: 'unique', date: aujourdhui } });
+      else r.push({ ...base, report: true, ponctuelle: true, rythme: { type: 'demande' } });
+      return r;
+    });
+  });
+}
+
+/* ---------- Réponse de l'intelligence artificielle (fonction « comprendre ») ---------- */
+// Rien n'est pris tel quel : chaque champ est vérifié, le reste est ignoré.
+export function depuisIA(actions, { membres, moi, aujourdhui }) {
+  const id = n => membres.find(m => plat(m.nom) === plat(String(n || '')))?.id, h = x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x) ? x : undefined;
+  const d = x => /^\d{4}-\d\d-\d\d$/.test(x) && !isNaN(Date.parse(x)) && new Date(x).toISOString().slice(0, 10) === x;
+  return (Array.isArray(actions) ? actions : []).slice(0, 30).flatMap(a => {
+    const titre = String(a.titre || '').trim().slice(0, 80); if (!titre) return [];
+    const qui = [...new Set((a.membres || []).map(id).filter(Boolean))], dates = [...new Set((a.dates || []).filter(d))].sort(), jours = [...new Set((a.jours || []).filter(j => Number.isInteger(j) && j > 0 && j < 8))].sort(), sem = Number.isInteger(a.semaines) && a.semaines > 0 && a.semaines < 53 ? a.semaines : 1;
+    const debut = h(a.debut), fin = h(a.fin), t = titre[0].toUpperCase() + titre.slice(1);
+    if (a.genre === 'repas') return [{ genre: 'repas', titre: t, date: dates[0] || aujourdhui, cuisinier: qui[0] || null }];
+    if (a.genre === 'evenement') {
+      const type = ['rdv', 'sortie', 'activite', 'lieu', 'absence'].includes(a.type) ? a.type : 'activite', base = { genre: 'evenement', titre: t, type, membres: qui.length ? qui : [moi], debut, fin: fin > debut || !debut ? fin : undefined, ...(type === 'rdv' && id(a.conducteur) ? { conducteur: id(a.conducteur) } : {}) };
+      if (jours.length) return [{ ...base, jours, depuis: dates[0] || aujourdhui }];
+      return dates.length ? dates.map(date => ({ ...base, date })) : [{ ...base, manque: ['la date'] }];
+    }
+    const base = { genre: 'tache', titre: t, membres: qui, mode: a.chacun ? 'chacun' : qui.length ? 'fixe' : 'tour', report: false, ...(debut ? { heure: debut } : {}) };
+    const premier = j => { let x = dates[0] || aujourdhui; while (jourSemaine(x) !== j) x = plus(x, 1); return x; };
+    if (a.chaque_jour) return [{ ...base, rythme: { type: 'intervalle', n: 1, debut: dates[0] || aujourdhui } }];
+    if (jours.length) return jours.map(j => ({ ...base, rythme: { type: 'intervalle', n: 7 * sem, debut: premier(j) } }));
+    if (a.semaines > 0) return [{ ...base, report: true, rythme: { type: 'intervalle', n: 7 * sem, debut: dates[0] || aujourdhui } }];
+    if (dates.length) return dates.map(date => ({ ...base, report: true, rythme: { type: 'unique', date } }));
+    return [qui.length || a.chacun ? { ...base, report: true, rythme: { type: 'unique', date: aujourdhui } } : { ...base, report: true, ponctuelle: true, rythme: { type: 'demande' } }];
+  });
+}

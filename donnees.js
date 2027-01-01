@@ -57,6 +57,14 @@ async function jeton() {
 const api = async (chemin, o = {}) => appel('/rest/v1/' + chemin, { ...o, jeton: await jeton() });
 const rpc = (nom, corps) => api('rpc/' + nom, { methode: 'POST', corps });
 
+// Demande à l'intelligence artificielle de lire une phrase. Renvoie null si elle n'est pas activée ou ne répond pas à temps.
+let iaAbsente = false;
+export async function demanderIA(phrase, aujourdhui) {
+  if (!enLigne || !compte || iaAbsente) return null;
+  try { return (await Promise.race([appel('/functions/v1/comprendre', { methode: 'POST', jeton: await jeton(), corps: { phrase, aujourdhui } }), new Promise((_, non) => setTimeout(() => non(new Erreur('Trop long.', 0)), 15000))])).actions; }
+  catch (e) { if ([403, 404, 501].includes(e.statut)) iaAbsente = true; return null; }
+}
+
 export const connecte = () => !!compte;
 export async function inscrire(email, mdp) { const j = await appel('/auth/v1/signup', { methode: 'POST', corps: { email, password: mdp } }); if (!j.access_token) return false; retenir(j); await recevoir(); return true; }
 export async function connecter(email, mdp) { retenir(await appel('/auth/v1/token?grant_type=password', { methode: 'POST', corps: { email, password: mdp } })); await recevoir(); }

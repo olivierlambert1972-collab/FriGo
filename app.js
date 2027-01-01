@@ -1,6 +1,6 @@
 import * as R from './regles.js';
 import * as D from './donnees.js';
-import { comprendre } from './dictee.js';
+import { comprendre, comprendreTaches, depuisIA } from './dictee.js';
 import { PUSH_CLE } from './config.js';
 import { TRACES, icone } from './icones.js';
 
@@ -162,10 +162,11 @@ function ecranMois(q, t, bascule) {
 }
 
 /* ---------- Préparer la semaine : glisser les tâches vers les personnes ---------- */
-let enMain = null, glisse = null; // tâche choisie d'un toucher, et glissement en cours
+let enMain = null, glisse = null, pageTas = 0; // tâche choisie d'un toucher, et glissement en cours
 function aPlacer(lun) {
   const t = auj(), jours = Array.from({ length: 7 }, (_, i) => R.plus(lun, i)).filter(d => d >= t);
-  return R.liste(etat, 'tache').filter(x => !x.arret && x.mode !== 'chacun' && x.mode !== 'fixe').sort((x, y) => (x.ordre ?? 99) - (y.ordre ?? 99)).map(x => {
+  const confiees = new Set(R.liste(etat, 'affectation').map(a => a.id.split(':')[1]));
+  return R.liste(etat, 'tache').filter(x => !x.arret && !(x.ponctuelle && confiees.has(x.id)) && x.mode !== 'chacun' && x.mode !== 'fixe').sort((x, y) => (x.ordre ?? 99) - (y.ordre ?? 99)).map(x => {
     const demande = x.rythme.type === 'demande', libres = jours.filter(d => !vivant(`affectation:${x.id}:${d}`) && !R.faitsDe(etat, x.id, d).length && (demande || R.tombeLe(etat, x, d)));
     return { tache: x, demande, libres };
   }).filter(x => x.libres.length);
@@ -185,15 +186,17 @@ function ecranPreparer() {
       const loin = R.absent(etat, m.id, d), ok = choisi && !passe && !loin && choisi.libres.includes(d);
       const poses = prevues.filter(o => o.date === d && !o.absent && (o.fait ? o.fait.membre === m.id : o.membre === m.id && (o.choisi || o.tache.mode === 'chacun' || o.tache.mode === 'fixe')));
       g += `<div class="cel case-jour ${passe ? 'passe' : ''} ${loin ? 'absent' : ''} ${ok ? 'ok' : ''}" data-a="poser" data-d="${d}" data-m="${h(m.id)}" role="button" tabindex="${ok ? 0 : -1}" aria-label="${h(m.nom)}, ${R.dateLongue(d)}${loin ? ', absent' : ''}">
-      ${ev.filter(e => R.concerne(e, m.id)).map(e => `<span class="contexte" title="${h(e.titre)}">${ic(icone(e.titre, e.type))}${heures(e) ? h(e.debut ? heure(e.debut) : '→ ' + heure(e.fin)) : ''}</span>`).join('')}
-      ${poses.map(o => `<button class="jeton" style="--c:${h(m.couleur)}" ${o.choisi && !o.fait ? `data-a="retirer" data-id="${h(o.tache.id)}" data-d="${d}" aria-label="Retirer ${h(o.tache.titre)} de ${h(m.nom)}, ${R.dateLongue(d)}"` : `disabled aria-label="${h(o.tache.titre)}"`}>${o.fait ? '✓' : ic(icone(o.tache.titre))}</button>`).join('')}</div>`;
+      <span class="contexte">${ev.filter(e => R.concerne(e, m.id)).sort((x, y) => !heures(x) - !heures(y)).map((e, n) => `<span title="${h(e.titre)}">${ic(icone(e.titre, e.type))}${!n && heures(e) ? h(e.fin && !e.conducteur ? '→ ' + heure(e.fin) : heure(e.debut)) : ''}</span>`).join('')}</span>
+      <span class="jetons ${poses.length > 2 ? 'serre' : ''}">${poses.map(o => `<button class="jeton" style="--c:${h(m.couleur)}" ${o.choisi && !o.fait ? `data-a="retirer" data-id="${h(o.tache.id)}" data-d="${d}" aria-label="Retirer ${h(o.tache.titre)} de ${h(m.nom)}, ${R.dateLongue(d)}"` : `disabled aria-label="${h(o.tache.titre)}"`}>${o.fait ? '✓' : ic(icone(o.tache.titre))}</button>`).join('')}</span></div>`;
     }
   }
   const jeton = x => `<button class="piece" data-a="prendre" data-id="${h(x.tache.id)}" aria-pressed="${enMain === x.tache.id}">${ic(icone(x.tache.titre))}<b>${h(x.tache.titre)}</b>${x.demande ? '' : `<i aria-label="encore ${x.libres.length} à placer">${x.libres.length}</i>`}</button>`;
+  // Le tas a toujours la même hauteur : rien ne bouge quand on prend une tâche. Au-delà d'une page, un bouton montre la suite.
+  const parPage = innerHeight < 740 ? 4 : 6, pages = Math.max(1, Math.ceil(tas.length / parPage)); pageTas %= pages;
   $('#page').innerHTML = `<div class="cadre"><div class="grille prepare" style="--n:${etat.membres.length}">${g}</div></div>
   <div class="tas"><p>${choisi ? `Touche les cases pour <b>${h(choisi.tache.titre)}</b>, ou glisse-la.` : reste.length ? 'Glisse une tâche vers quelqu’un.' : tas.length || dim >= t ? '<b>Tout est réparti pour cette semaine.</b>' : 'Cette semaine est passée.'}</p>
-  <div class="pieces">${tas.map(jeton).join('')}</div>
-  <div class="choix">${reste.length ? bouton('completer', 'Répartir le reste') : ''}${bouton('nouvtache', '+ Tâche')}${bouton('dicter', 'Dicter')}</div></div>`;
+  <div class="pieces" style="--r:${parPage / 2}">${tas.slice(pageTas * parPage, (pageTas + 1) * parPage).map(jeton).join('')}</div>
+  <div class="choix">${reste.length ? bouton('completer', 'Répartir le reste') : ''}${bouton('nouvtache', '+ Tâche')}${bouton('dicter', 'Dicter')}${pages > 1 ? bouton('suitetas', `Suite ${pageTas + 1}/${pages}`) : ''}</div></div>`;
   document.body.style.setProperty('--tas', `${$('.tas').offsetHeight}px`);
 }
 // Renvoie vrai si la tâche a pu être confiée.
@@ -224,13 +227,12 @@ document.addEventListener('pointermove', ev => {
   const g = glisse; if (!g || ev.pointerId !== g.n) return;
   if (!g.image) {
     if (Math.hypot(ev.clientX - g.x, ev.clientY - g.y) < 8) return;
-    g.image = g.p.cloneNode(true); g.image.className = 'piece volante'; g.image.removeAttribute('data-a'); document.body.append(g.image); document.body.classList.add('glisse');
+    g.image = g.p.cloneNode(true); g.image.className = 'piece volante'; g.image.removeAttribute('data-a'); g.image.insertAdjacentHTML('beforeend', '<em></em>'); document.body.append(g.image); document.body.classList.add('glisse');
     const x = aPlacer(R.lundiDe(vue.jour)).find(y => y.tache.id === g.id);
     for (const c of document.querySelectorAll('.case-jour')) c.classList.toggle('ok', !!x?.libres.includes(c.dataset.d) && !c.classList.contains('absent'));
   }
-  g.image.style.transform = `translate(${ev.clientX}px,${ev.clientY}px) translate(-50%,-120%)`;
-  const c = celluleSous(ev.clientX, ev.clientY); if (c !== g.cible) { g.cible?.classList.remove('vise'); c?.classList.add('vise'); g.cible = c; }
-  if (ev.clientY < 90) scrollBy(0, -10); else if (ev.clientY > innerHeight - 250 && ev.clientY < innerHeight - 190) scrollBy(0, 10);
+  g.image.style.transform = `translate(${Math.min(innerWidth - 103, Math.max(103, ev.clientX))}px,${ev.clientY}px) translate(-50%,-120%)`;
+  const c = celluleSous(ev.clientX, ev.clientY); if (c !== g.cible) { g.cible?.classList.remove('vise'); c?.classList.add('vise'); g.cible = c; const ok = c?.classList.contains('ok'); g.image.classList.toggle('non', !!c && !ok); g.image.querySelector('em').textContent = c ? `${nom(c.dataset.m)}, ${R.JOURS[R.jourSemaine(c.dataset.d) - 1]}${ok ? '' : ' : pas possible'}` : ''; }
 });
 function lacher(ev, annule) {
   const g = glisse; if (!g || ev.pointerId !== g.n) return; glisse = null;
@@ -262,7 +264,9 @@ function ecranSoupers() {
 function ecranBilan() {
   const t = auj();
   tete('Bilan', `depuis le 1er janvier ${t.slice(0, 4)}`, { fleches: false, filtres: false });
-  $('#page').innerHTML = R.bilan(etat, t).filter(b => b.perso ? b.prevues : true).map(b => { const max = Math.max(1, b.perso ? b.prevues : 0, ...b.lignes.map(l => l.faites));
+  const parTitre = new Map(); // la même tâche confiée le mercredi et le samedi ne fait qu'une ligne
+  for (const b of R.bilan(etat, t)) { const k = b.perso + b.tache.titre.toLowerCase(), a = parTitre.get(k); if (!a) { parTitre.set(k, b); continue; } a.prevues += b.prevues; for (const l of b.lignes) { const x = a.lignes.find(y => y.membre === l.membre); if (x) x.faites += l.faites; else a.lignes.push(l); } }
+  $('#page').innerHTML = [...parTitre.values()].filter(b => b.perso ? b.prevues : true).map(b => { const max = Math.max(1, b.perso ? b.prevues : 0, ...b.lignes.map(l => l.faites));
     return `<section><h2>${h(b.tache.titre)}</h2><div class="barres">${b.lignes.map(l => `<div class="barre"><span>${h(nom(l.membre))}</span><span><i style="width:${l.faites / max * 100}%;background:${h(membre(l.membre).couleur)}"></i></span><span>${b.perso ? `${l.faites} sur ${b.prevues}` : l.faites}</span></div>`).join('')}</div></section>`; }).join('') || '<p class="vide">Le bilan se remplit quand vous validez des tâches.</p>';
 }
 
@@ -352,7 +356,7 @@ function feuilleTache(t = {}) {
   <div class="deux">${champ('À partir du', 'debut', r.debut || r.date || vue.jour, 'type="date" required')}${champ('Heure du rappel', 'heure', t.heure, 'type="time"')}</div>
   <p class="doux">Sans heure, le rappel arrive le matin, ou après les cours.</p><label class="coche"><input type="checkbox" name="report" ${t.report ? 'checked' : ''}>Reste à faire les jours suivants si elle est oubliée</label>${pied(ancien)}</form>`, f => {
     const y = f.get('rythme'), d = f.get('debut');
-    D.ecrire('tache', t.id || D.nouvelId(), { titre: f.get('titre').trim(), mode: f.get('mode'), membres: f.getAll('membres'), ordre: t.ordre ?? 50, heure: f.get('heure') || undefined, report: !!f.get('report'), rythme: y === 'unique' ? { type: y, date: d } : y === 'demande' ? { type: y } : { type: 'intervalle', n: +y, debut: d } }); avis('C’est noté.');
+    D.ecrire('tache', t.id || D.nouvelId(), { titre: f.get('titre').trim(), mode: f.get('mode'), membres: f.getAll('membres'), ordre: t.ordre ?? 50, heure: f.get('heure') || undefined, report: !!f.get('report'), ponctuelle: (t.ponctuelle && y === 'demande') || undefined, rythme: y === 'unique' ? { type: y, date: d } : y === 'demande' ? { type: y } : { type: 'intervalle', n: +y, debut: d } }); avis('C’est noté.');
   });
   suppr = () => D.ecrire('tache', t.id, { ...t, arret: auj() }); // on garde l'historique du bilan
 }
@@ -424,15 +428,41 @@ function feuilleMembre(m = {}) {
 
 /* ---------- Dictée ---------- */
 const Reco = window.SpeechRecognition || window.webkitSpeechRecognition, iPhone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-function feuilleDicter() {
-  const parle = Reco && !iPhone && D.enLigne;
-  ouvrir(`<form><h2>Dis-le ou écris-le</h2><textarea name="phrase" required aria-label="Ta phrase" placeholder="Rendez-vous dentiste le 18 janvier à 14 h 30 pour ${h(etat.membres.at(-1).nom)}, ${h(etat.membres[0].nom)} le conduit"></textarea>${parle ? bouton('parler', 'Parler') : '<p class="doux">Pour dicter, touche le texte, puis le micro de ton clavier.</p>'}${pied(false, 'Continuer')}
-  <h3>Ou remplis directement</h3><div class="choix">${bouton('nouvevt', 'Planning')}${D.jePlanifie() ? bouton('nouvtache', 'Tâche') : ''}${bouton('repas', 'Souper', `data-d="${vue.jour}"`)}</div></form>`, f => {
-    const r = comprendre(f.get('phrase'), { membres: etat.membres, moi: etat.moi, aujourdhui: auj() });
+function feuilleDicter(phrase = '') {
+  const parle = Reco && !iPhone && D.enLigne, ex = etat.membres.map(m => h(m.nom));
+  ouvrir(`<form><h2>Dis-le ou écris-le</h2><textarea name="phrase" required maxlength="600" aria-label="Ta phrase" placeholder="Ajoute une tâche : faire la vaisselle, à ${ex[0]} les mercredis, à ${ex.at(-1)} les samedis">${h(typeof phrase === 'string' ? phrase : '')}</textarea>${parle ? bouton('parler', 'Parler') : '<p class="doux">Pour dicter, touche le texte, puis le micro de ton clavier.</p>'}${pied(false, 'Continuer')}
+  <h3>Ou remplis directement</h3><div class="choix">${bouton('nouvevt', 'Planning')}${D.jePlanifie() ? bouton('nouvtache', 'Tâche') : ''}${bouton('repas', 'Souper', `data-d="${vue.jour}"`)}</div></form>`, async f => {
+    const p = f.get('phrase'), ctx = { membres: etat.membres, moi: etat.moi, aujourdhui: auj() }, b = feuille.querySelector('.fort'); b.textContent = 'Je lis ta phrase…';
+    const l = depuisIA(await D.demanderIA(p, auj()), ctx), lus = l.length ? l : comprendreTaches(p, ctx);
+    if (!feuille.open) return false;
+    if (lus?.length) { feuilleCompris(lus, p); return false; }
+    const r = comprendre(p, ctx);
     if (r.genre === 'repas') feuilleRepas(r.date, { nom: r.titre, cuisinier: r.cuisinier }); else if (r.genre === 'tache') feuilleTache(r); else feuilleEvt(r, { manque: r.manque });
     return false;
   });
   if (!parle) feuille.querySelector('textarea').focus();
+}
+const noms = l => l.map(nom).join(', ').replace(/, ([^,]*)$/, ' et $1');
+// Montre ce qui a été compris, puis enregistre tout d'un coup.
+function feuilleCompris(l, phrase) {
+  if (l.some(x => x.genre === 'tache') && !D.jePlanifie()) return erreur('Seuls les planificateurs créent des tâches.');
+  if (l.length === 1 && l[0].manque) return feuilleEvt(l[0], { manque: l[0].manque });
+  l = l.filter(x => !x.manque);
+  const quand = x => x.genre === 'tache' ? x.rythme.type === 'demande' ? 'sans date' : x.rythme.type === 'unique' ? `${R.dateLongue(x.rythme.date)}, une fois` : x.rythme.n === 7 ? `chaque ${R.JOURS[R.jourSemaine(x.rythme.debut) - 1]}` : rythmeTexte(x.rythme) : x.jours ? `chaque ${x.jours.map(j => R.JOURS[j - 1]).join(', ')}` : R.dateLongue(x.date);
+  const qui = x => x.genre === 'repas' ? x.cuisinier ? `${nom(x.cuisinier)} cuisine` : 'Cuisinier à voir' : x.membres.length ? noms(x.membres) : x.mode === 'chacun' ? 'Chacun la sienne' : 'À attribuer';
+  const dessine = () => { const titres = [...new Set(l.map(x => x.titre))];
+    return titres.map(t => `<section class="compris"><h3>${ic(icone(t, l.find(x => x.titre === t).type || (l.find(x => x.titre === t).genre === 'repas' ? 'repas' : 'tache')))}${h(t)}</h3><ul>${l.map((x, i) => x.titre !== t ? '' : `<li><span><b>${h(qui(x))}</b>${h(quand(x))}${x.heure || x.debut ? `, ${h(heures(x) || heure(x.heure))}` : ''}</span><button type="button" class="nu" data-i="${i}" aria-label="Retirer ${h(qui(x))}, ${h(quand(x))}">Retirer</button></li>`).join('')}</ul></section>`).join(''); };
+  ouvrir(`<form><h2>Voici ce que j’ai compris</h2><div id="compris">${dessine()}</div>${l.some(x => x.genre === 'tache' && x.mode === 'tour') ? '<p class="doux">Une tâche à attribuer arrive dans « Préparer la semaine ».</p>' : ''}<p class="erreur"></p><button class="fort">C’est bon, ajouter</button><div class="choix"><button type="button" id="refaire">Changer la phrase</button>${l.length === 1 ? '<button type="button" id="detail">Modifier en détail</button>' : ''}</div><div class="tete"><span></span>${bouton('fermer', 'Annuler', 'class="nu"')}</div></form>`, () => {
+    const annule = l.map(({ genre, manque, ...x }) => {
+      if (genre !== 'repas') return D.ecrire(genre, D.nouvelId(), genre === 'tache' ? { ...x, ordre: 50 } : x);
+      const a = R.liste(etat, 'plat').some(p => p.nom.toLowerCase() === x.titre.toLowerCase()) ? null : D.ecrire('plat', D.nouvelId(), { nom: x.titre, temps: 'tous', cuisiniers: [x.cuisinier].filter(Boolean) }), b = D.ecrire('repas', `repas:${x.date}`, { nom: x.titre, cuisinier: x.cuisinier });
+      return () => { b(); a?.(); };
+    });
+    avis(l.length > 1 ? 'Tout est ajouté.' : 'C’est ajouté.', () => annule.forEach(f => f()));
+  });
+  feuille.querySelector('#refaire').onclick = () => feuilleDicter(phrase);
+  const det = feuille.querySelector('#detail'); if (det) det.onclick = () => { const x = l[0]; x.genre === 'tache' ? feuilleTache(x) : x.genre === 'repas' ? feuilleRepas(x.date, { nom: x.titre, cuisinier: x.cuisinier }) : feuilleEvt(x); };
+  feuille.querySelector('#compris').onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; l.splice(+b.dataset.i, 1); if (!l.length) return feuilleDicter(phrase); feuille.querySelector('#compris').innerHTML = dessine(); };
 }
 function parler(b) { const r = new Reco(), z = feuille.querySelector('textarea'); r.lang = 'fr-BE'; r.interimResults = true; b.textContent = 'J’écoute…'; r.onresult = e => { z.value = [...e.results].map(x => x[0].transcript).join(''); }; r.onerror = () => avis('Je n’ai pas entendu. Utilise le micro du clavier.'); r.onend = () => { b.textContent = 'Parler'; }; r.start(); }
 function feuilleLieu() {
@@ -483,7 +513,7 @@ const GESTES = {
   finjour: b => { const id = $('#fevt').dataset.edite, d = b.dataset.d; if (!$('#finjour').value) return erreur('Indique l’heure de fin.'); D.ecrire('exception', `exception:${id}:${d}`, { fin: $('#finjour').value }); fermer(); }, pasjour: b => { const id = $('#fevt').dataset.edite, d = b.dataset.d; avis('Retiré ce jour-là.', D.ecrire('exception', `exception:${id}:${d}`, { annule: true })); fermer(); },
   date: b => { const d = b.dataset.d; dates.choix.has(d) ? dates.choix.delete(d) : dates.choix.add(d); $('#cal').innerHTML = calendrier(); }, moisd: b => { dates.mois = R.plus(dates.mois + '-15', 30 * b.dataset.v).slice(0, 7); $('#cal').innerHTML = calendrier(); },
   repas: b => feuilleRepas(b.dataset.d), plat: b => feuillePlat(elt(b.dataset.id)), plats: () => feuillePlats(), avis: b => { const id = `avis:${b.dataset.id}:${etat.moi}`, v = +b.dataset.v, a = elt(id); D.ecrire('avis', id, { plat: b.dataset.id, membre: etat.moi, v }, a?.v === v && !etat.items.get(id).supprime); },
-  mettre: b => { feuille.querySelector('[name=nom]').value = b.dataset.v; }, dicter: feuilleDicter, parler, lieu: feuilleLieu, nouvevt: () => feuilleEvt(), nouvtache: () => feuilleTache(), modtache: b => feuilleTache(elt(b.dataset.id)), nouvmembre: () => feuilleMembre(), modmembre: b => feuilleMembre(membre(b.dataset.id)), horaire: () => feuilleHoraire(),
+  mettre: b => { feuille.querySelector('[name=nom]').value = b.dataset.v; }, dicter: () => feuilleDicter(), parler, lieu: feuilleLieu, suitetas: () => { pageTas++; dessiner(); }, nouvevt: () => feuilleEvt(), nouvtache: () => feuilleTache(), modtache: b => feuilleTache(elt(b.dataset.id)), nouvmembre: () => feuilleMembre(), modmembre: b => feuilleMembre(membre(b.dataset.id)), horaire: () => feuilleHoraire(),
   questions: feuilleQuestions, question: b => ouvreQuestion(elt(b.dataset.id)), finquestion: b => { repondre(elt(b.dataset.id)); fermer(); }, fermer, supprimer: () => { avis('Supprimé.', suppr()); fermer(); },
   jouer: b => { D.jouer(b.dataset.v); vue.ecran = 'jour'; }, effacer: () => { vue.ecran = 'jour'; D.effacerEssai(); }, sortir: async () => { vue.ecran = 'jour'; await D.deconnecter(); }, cestmoi: b => D.rejoindre(b.dataset.c, b.dataset.v), notifier,
 };

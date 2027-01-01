@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as R from '../regles.js';
-import { comprendre } from '../dictee.js';
+import { comprendre, comprendreTaches, depuisIA } from '../dictee.js';
 
 const M = ['Anna', 'Ben', 'Chloé', 'Dan', 'Eva'].map((nom, i) => ({ id: 'm' + i, nom, planificateur: i < 2, infos: {} }));
 const etat = (...items) => ({ membres: M, items: new Map(items.map(([id, genre, data]) => [id, { id, genre, data }])) });
@@ -107,4 +107,26 @@ test('dictée : tâches, soupers, sorties', () => {
   assert.deepEqual([r.type, r.titre, r.date, r.debut, r.fin, r.membres], ['activite', 'Travail', '2027-01-06', '14:00', '19:00', ['m0']]);
   r = dit('Je suis en télétravail mardi');
   assert.deepEqual([r.type, r.date, r.membres], ['lieu', '2027-01-05', ['m0']]);
+});
+
+const ctx = { membres: [{ id: 'a', nom: 'Ann', planificateur: true }, { id: 'b', nom: 'Ben', planificateur: true }, { id: 'd', nom: 'Dan' }], moi: 'a', aujourdhui: '2027-01-01' };
+const lit = p => (comprendreTaches(p, ctx) || []).map(t => [t.titre, t.membres.join(), t.rythme.n || t.rythme.type, t.rythme.debut || t.rythme.date]);
+test('dictée : plusieurs personnes et plusieurs jours', () => {
+  assert.deepEqual(lit("Ajoute-moi une nouvelle tâche, par exemple de faire la vaisselle, et tu peux l'attribuer, par exemple, à Ben les mercredis et à Ben et à Annabelle les samedis"),
+    [['Faire la vaisselle', 'b', 7, '2027-01-06'], ['Faire la vaisselle', 'b,a', 7, '2027-01-02']]);
+  assert.deepEqual(lit("Tu peux ajouter une nouvelle tâche, c'est faire les courses chez Ben le mercredi et le samedi chez Ann"),
+    [['Faire les courses', 'b', 7, '2027-01-06'], ['Faire les courses', 'a', 7, '2027-01-02']]);
+  assert.deepEqual(lit('Ben doit sortir les poubelles jeudi et Dan doit vider le lave-vaisselle'),
+    [['Sortir les poubelles', 'b', 'unique', '2027-01-07'], ['Vider le lave-vaisselle', 'd', 'unique', '2027-01-01']]);
+});
+test('dictée : ponctuelle, sans personne, ou autre chose qu’une tâche', () => {
+  assert.deepEqual(lit('Ajoute une tâche ponctuelle, nettoyer la voiture'), [['Nettoyer la voiture', '', 'demande', undefined]]);
+  assert.deepEqual(lit('Faire les courses au marché tous les samedis'), [['Faire les courses au marché', '', 7, '2027-01-02']]);
+  assert.deepEqual(lit('Ben va chercher Dan à l’école mercredi'), [['Chercher Dan à l\'école', 'b', 'unique', '2027-01-06']]);
+  for (const p of ['Souper lasagne demain', 'Boxe pour Dan tous les lundis à 18h30', 'Rendez-vous dentiste le 18 janvier']) assert.equal(comprendreTaches(p, ctx), null);
+});
+test('réponse de l’intelligence artificielle : vérifiée avant usage', () => {
+  const r = depuisIA([{ genre: 'tache', titre: 'vaisselle', membres: ['Ben', 'Inconnu'], jours: [3, 9], dates: ['2027-13-45'] }, { genre: 'evenement', titre: 'Kiné', type: 'rdv', membres: ['Dan'], dates: ['2027-01-08'], debut: '14:00', fin: '25:00', conducteur: 'Ann' }, { titre: '' }], ctx);
+  assert.deepEqual(r.map(x => [x.genre, x.titre, x.membres.join(), x.rythme?.debut || x.date, x.fin]), [['tache', 'Vaisselle', 'b', '2027-01-06', undefined], ['evenement', 'Kiné', 'd', '2027-01-08', undefined]]);
+  assert.deepEqual(depuisIA(null, ctx), []);
 });
